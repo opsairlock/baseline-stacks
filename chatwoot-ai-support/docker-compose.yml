@@ -1,0 +1,104 @@
+name: opsairlock-baseline-chatwoot
+
+# OpsAirlock Open-Source Stack: Chatwoot CE + Default Single-Process SQLite n8n
+# Standard market-default deployment (ARM64 & AMD64)
+# Managed via ./start_stack.sh (up | smoke | bench | kill-test | status | stop | reset)
+
+x-chatwoot-base: &chatwoot_base
+  image: chatwoot/chatwoot:v4.20.3-ce
+  env_file: .env
+  volumes:
+    - chatwoot_storage:/app/storage
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  chatwoot:
+    <<: *chatwoot_base
+    container_name: cw-rails
+    ports:
+      - "${CHATWOOT_PORT:-3000}:3000"
+    environment:
+      - NODE_ENV=production
+      - RAILS_ENV=production
+      - INSTALLATION_ENV=docker
+    entrypoint: docker/entrypoints/rails.sh
+    command: ["bundle", "exec", "rails", "s", "-p", "3000", "-b", "0.0.0.0"]
+    restart: unless-stopped
+
+  sidekiq:
+    <<: *chatwoot_base
+    container_name: cw-sidekiq
+    environment:
+      - NODE_ENV=production
+      - RAILS_ENV=production
+      - INSTALLATION_ENV=docker
+    command: ["bundle", "exec", "sidekiq", "-C", "config/sidekiq.yml"]
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: cw-postgres
+    restart: unless-stopped
+    volumes:
+      - chatwoot_pg:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_DB=chatwoot_production
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d chatwoot_production"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: cw-redis
+    restart: unless-stopped
+    command: ["sh", "-c", "redis-server --requirepass \"$REDIS_PASSWORD\" --appendonly yes"]
+    env_file: .env
+    volumes:
+      - chatwoot_redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  mock-llm:
+    image: python:3.12-alpine
+    container_name: cw-mock-llm
+    restart: unless-stopped
+    working_dir: /app
+    volumes:
+      - ./mock_llm_server.py:/app/mock_llm_server.py:ro
+    ports:
+      - "127.0.0.1:8090:8090"
+    environment:
+      - MOCK_LLM_DELAY_MS=1200
+      - MOCK_LLM_JITTER_MS=400
+    command: ["python3", "/app/mock_llm_server.py"]
+
+  # Standard single-process SQLite n8n (default market setup, restart: always)
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: cw-n8n
+    restart: always
+    ports:
+      - "${N8N_PORT:-8080}:5678"
+    environment:
+      - N8N_SECURE_COOKIE=false
+      - GENERIC_TIMEZONE=UTC
+      - TZ=UTC
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+volumes:
+  chatwoot_storage:
+  chatwoot_pg:
+  chatwoot_redis:
+  n8n_data:

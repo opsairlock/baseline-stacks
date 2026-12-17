@@ -1,0 +1,11 @@
+# Secrets & generated credentials
+.env
+*.env
+!.env.example
+.lab_credentials.env
+
+# Benchmark outputs & Python cache
+results/
+__pycache__/
+*.py[cod]
+.DS_Store
